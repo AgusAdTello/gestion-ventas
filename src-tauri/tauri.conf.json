@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "gestion-ventas",
-  "version": "0.1.0",
-  "identifier": "com.agust.gestion-ventas",
+  "productName": "ADREV-POS",
+  "version": "2.0.0",
+  "identifier": "com.adrev.pos",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,9 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "gestion-ventas",
-        "width": 800,
-        "height": 600
+        "title": "adrev.pos — Punto de Venta Offline",
+        "width": 1366,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 680
       }
     ],
     "security": {
