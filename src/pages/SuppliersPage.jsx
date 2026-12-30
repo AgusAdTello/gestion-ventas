@@ -1,8 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
+  Camera,
   CheckCircle2,
   ClipboardCopy,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Loader2,
   MessageCircle,
   PackageCheck,
   Pencil,
@@ -21,8 +26,18 @@ import {
   listSupplierOrders,
   listSuppliers,
   receiveSupplierOrder,
+  registerPurchase,
   saveSupplier,
 } from "../lib/posDb";
+import {
+  openInvoicesFolder,
+  readInvoiceDataUrl,
+  saveInvoiceLocally,
+} from "../lib/localInvoices";
+import {
+  extractInvoiceWithGemini,
+  fuzzyMatchEntity,
+} from "../lib/geminiClient";
 import { buildWhatsAppUrl, openExternalUrl } from "../lib/external";
 import { cn, formatDateTime, formatMoney, formatNumber } from "../lib/format";
 
@@ -49,6 +64,18 @@ export default function SuppliersPage({ user, onDataChanged }) {
   // Supplier CRUD modal
   const [supModal, setSupModal] = useState(false);
   const [supForm, setSupForm] = useState(EMPTY_SUP);
+
+  // Local Invoice Folder + Gemini OCR state
+  const invFileRef = useRef(null);
+  const [invSavingLocal, setInvSavingLocal] = useState(false);
+  const [invScanningAi, setInvScanningAi] = useState(false);
+  const [invFileMeta, setInvFileMeta] = useState(null);
+  const [invSupId, setInvSupId] = useState("");
+  const [invNumber, setInvNumber] = useState("");
+  const [invNotes, setInvNotes] = useState("");
+  const [invLines, setInvLines] = useState([]);
+  const [invPreviewModal, setInvPreviewModal] = useState(null);
+  const [invConfirming, setInvConfirming] = useState(false);
 
   const loadAll = useCallback(async () => {
     const [s, p, o, pu] = await Promise.all([
@@ -200,6 +227,148 @@ export default function SuppliersPage({ user, onDataChanged }) {
     await loadAll();
   }
 
+  async function handleInvoiceFilePicked(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setInvSavingLocal(true);
+    setToast("");
+    try {
+      const saved = await saveInvoiceLocally(file);
+      setInvFileMeta(saved);
+      setInvSupId((prev) => prev || (suppliers[0] ? String(suppliers[0].id) : ""));
+      if (invLines.length === 0 && products[0]) {
+        setInvLines([
+          {
+            producto_id: String(products[0].id),
+            descripcion: "",
+            cantidad: "1",
+            costo: String(products[0].costo || 0),
+          },
+        ]);
+      }
+      setToast(`Factura guardada en tu carpeta local (${saved.relativePath}).`);
+    } catch (err) {
+      setToast(err?.message || "No se pudo guardar el archivo localmente.");
+    } finally {
+      setInvSavingLocal(false);
+    }
+  }
+
+  async function handleScanInvoiceWithGemini() {
+    if (!invFileMeta) return;
+    const apiKey = String(storeInfo.gemini_api_key || "").trim();
+    if (!apiKey) {
+      setToast("Cargá tu API Key de Gemini en Configuración → Gemini IA para leer facturas automáticamente.");
+      return;
+    }
+    setInvScanningAi(true);
+    try {
+      const extracted = await extractInvoiceWithGemini({
+        apiKey,
+        base64Data: invFileMeta.base64Data,
+        mimeType: invFileMeta.mimeType,
+        supplierHints: suppliers.map((s) => s.nombre),
+        productHints: products.map((p) => p.nombre),
+      });
+      const matchedSup = fuzzyMatchEntity(extracted.supplierName, suppliers, "nombre");
+      if (matchedSup) setInvSupId(String(matchedSup.id));
+      if (extracted.invoiceNumber) setInvNumber(extracted.invoiceNumber);
+      const extraNotes = [];
+      if (extracted.supplierName && !matchedSup) extraNotes.push(`Detectado: ${extracted.supplierName}`);
+      if (extracted.invoiceDate) extraNotes.push(`Fecha: ${extracted.invoiceDate}`);
+      if (extracted.notes) extraNotes.push(extracted.notes);
+      if (extraNotes.length > 0) setInvNotes(extraNotes.join(" · "));
+
+      if (extracted.items.length > 0) {
+        setInvLines(
+          extracted.items.map((it) => {
+            const matchedProd = fuzzyMatchEntity(it.description, products, "nombre");
+            return {
+              producto_id: matchedProd ? String(matchedProd.id) : String(products[0]?.id || ""),
+              descripcion: it.description,
+              cantidad: String(it.qty > 0 ? it.qty : 1),
+              costo: String(it.unitCost >= 0 ? it.unitCost : 0),
+            };
+          })
+        );
+      }
+      setToast("Gemini IA completó los datos de la factura. Revisalos y confirmá para sumar stock.");
+    } catch (err) {
+      setToast(err?.message || "No se pudo leer la factura con Gemini.");
+    } finally {
+      setInvScanningAi(false);
+    }
+  }
+
+  async function handleConfirmInvoicePurchase(e) {
+    e.preventDefault();
+    if (!invFileMeta) {
+      setToast("Subí una foto o PDF de la factura primero.");
+      return;
+    }
+    if (invLines.length === 0) {
+      setToast("Agregá al menos un producto.");
+      return;
+    }
+    const sup = suppliers.find((s) => String(s.id) === String(invSupId));
+    setInvConfirming(true);
+    try {
+      await registerPurchase({
+        proveedorId: sup ? sup.id : null,
+        proveedorNombre: sup ? sup.nombre : "Proveedor",
+        numeroFactura: invNumber.trim(),
+        notas: invNotes.trim(),
+        archivoComprobante: invFileMeta.relativePath,
+        items: invLines.map((l) => ({
+          producto_id: Number(l.producto_id),
+          cantidad: Number(l.cantidad || 1),
+          costo: Number(l.costo || 0),
+        })),
+        usuario: user,
+      });
+      setInvFileMeta(null);
+      setInvNumber("");
+      setInvNotes("");
+      setInvLines([]);
+      setToast("Compra confirmada, stock actualizado y factura archivada localmente.");
+      await loadAll();
+      onDataChanged?.();
+    } finally {
+      setInvConfirming(false);
+    }
+  }
+
+  async function handleOpenInvoicesFolder() {
+    const res = await openInvoicesFolder();
+    if (res && !res.ok && res.message) {
+      setToast(res.message);
+    }
+  }
+
+  async function handleViewArchivedInvoice(purchase) {
+    if (!purchase.archivo_comprobante) return;
+    try {
+      const dataUrl = await readInvoiceDataUrl(purchase.archivo_comprobante);
+      if (!dataUrl) {
+        setToast("No se encontró el archivo en el almacenamiento local.");
+        return;
+      }
+      setInvPreviewModal({
+        title: `Factura ${purchase.numero_factura || "S/N"} · ${purchase.proveedor_nombre || ""}`,
+        path: purchase.archivo_comprobante,
+        dataUrl,
+      });
+    } catch (err) {
+      setToast(err?.message || "No se pudo abrir el comprobante.");
+    }
+  }
+
+  const archivedInvoices = useMemo(
+    () => purchases.filter((p) => Boolean(p.archivo_comprobante)),
+    [purchases]
+  );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -227,6 +396,7 @@ export default function SuppliersPage({ user, onDataChanged }) {
       <div className="inline-flex flex-wrap rounded-full border border-border bg-surface-elevated/50 p-1 text-xs">
         {[
           { id: "pedido", label: "Hacer Pedido WhatsApp", icon: MessageCircle },
+          { id: "facturas", label: `Facturas (Foto / IA) (${archivedInvoices.length})`, icon: FolderOpen },
           { id: "proveedores", label: `Proveedores (${suppliers.length})`, icon: Truck },
           { id: "historial", label: `Pedidos y Compras (${orders.length})`, icon: PackageCheck },
         ].map((t) => {
@@ -457,6 +627,318 @@ export default function SuppliersPage({ user, onDataChanged }) {
         </div>
       ) : null}
 
+      {/* TAB: FACTURAS (FOTO / IA) */}
+      {tab === "facturas" ? (
+        <div className="space-y-4">
+          <Card className="space-y-4">
+            <CardHeader className="mb-1">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Camera className="h-4 w-4 text-brand-accent" />
+                  Cargar factura y archivar en tu PC
+                </CardTitle>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Guardá fotos o PDFs ordenados por mes dentro de <code className="font-mono">Facturas/AAAA-MM/</code>. Funciona 100% offline y podés leer los ítems con <strong>Gemini IA</strong> cuando tengas internet.
+                </p>
+              </div>
+              <Button size="sm" variant="outline" onClick={handleOpenInvoicesFolder}>
+                <FolderOpen className="h-3.5 w-3.5" />
+                Abrir carpeta Facturas en PC
+              </Button>
+            </CardHeader>
+
+            <input
+              ref={invFileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              onChange={handleInvoiceFilePicked}
+              className="hidden"
+            />
+
+            {!invFileMeta ? (
+              <div className="rounded-2xl border border-dashed border-border bg-background/50 p-6 text-center space-y-3">
+                <p className="text-sm font-semibold text-foreground">
+                  Elegí una foto (JPG/PNG/WebP) o PDF de la factura
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Se archiva automáticamente en la carpeta local del sistema sin depender de internet.
+                </p>
+                <Button
+                  type="button"
+                  disabled={invSavingLocal}
+                  onClick={() => invFileRef.current?.click()}
+                >
+                  {invSavingLocal ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Camera className="h-4 w-4" />
+                  )}
+                  {invSavingLocal ? "Guardando archivo..." : "Subir foto / PDF de factura"}
+                </Button>
+              </div>
+            ) : (
+              <form onSubmit={handleConfirmInvoicePurchase} className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-background/60 p-3.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {invFileMeta.mimeType?.startsWith("image/") ? (
+                      <img
+                        src={invFileMeta.previewDataUrl}
+                        alt="Factura"
+                        className="h-16 w-16 shrink-0 rounded-xl border border-border object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-border bg-surface text-brand-accent">
+                        <FileText className="h-7 w-7" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-foreground">
+                        Archivada: {invFileMeta.relativePath}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Revisá o autocompletá con Gemini IA antes de confirmar el ingreso de stock.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={invScanningAi}
+                      onClick={handleScanInvoiceWithGemini}
+                    >
+                      {invScanningAi ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5 text-brand-accent" />
+                      )}
+                      {invScanningAi ? "Leyendo..." : "Leer con Gemini IA"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setInvFileMeta(null);
+                        setInvLines([]);
+                      }}
+                    >
+                      Cambiar
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-foreground">Proveedor</label>
+                    <select
+                      value={invSupId}
+                      onChange={(e) => setInvSupId(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-border bg-background/70 px-3 text-sm text-foreground"
+                    >
+                      <option value="">Sin especificar</option>
+                      {suppliers.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <Input
+                    label="N° Factura / Remito"
+                    value={invNumber}
+                    onChange={(e) => setInvNumber(e.target.value)}
+                    placeholder="Ej: FC-A 0001-00012345"
+                    className="font-mono"
+                  />
+                </div>
+
+                <div className="space-y-2 rounded-2xl border border-border bg-background/50 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-foreground">
+                      Ítems a sumar al stock ({invLines.length})
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        if (!products[0]) return;
+                        setInvLines((prev) => [
+                          ...prev,
+                          {
+                            producto_id: String(products[0].id),
+                            descripcion: "",
+                            cantidad: "1",
+                            costo: String(products[0].costo || 0),
+                          },
+                        ]);
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Agregar ítem
+                    </Button>
+                  </div>
+
+                  {invLines.map((line, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 gap-2 rounded-xl border border-border bg-surface p-2.5 sm:grid-cols-12 sm:items-end"
+                    >
+                      <div className="sm:col-span-6 space-y-1">
+                        <label className="block text-[11px] font-semibold text-foreground">
+                          Producto{" "}
+                          {line.descripcion ? (
+                            <span className="font-normal text-muted-foreground">
+                              (IA: {line.descripcion})
+                            </span>
+                          ) : null}
+                        </label>
+                        <select
+                          value={line.producto_id}
+                          onChange={(e) =>
+                            setInvLines((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, producto_id: e.target.value } : row
+                              )
+                            )
+                          }
+                          className="h-9 w-full rounded-lg border border-border bg-background px-2 text-xs text-foreground"
+                        >
+                          {products.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.nombre}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-foreground mb-1">
+                          Cantidad
+                        </label>
+                        <input
+                          type="number"
+                          step="0.001"
+                          min="0.001"
+                          value={line.cantidad}
+                          onChange={(e) =>
+                            setInvLines((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, cantidad: e.target.value } : row
+                              )
+                            )
+                          }
+                          className="h-9 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-semibold text-foreground mb-1">
+                          Costo unit. ({currency})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={line.costo}
+                          onChange={(e) =>
+                            setInvLines((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, costo: e.target.value } : row
+                              )
+                            )
+                          }
+                          className="h-9 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="sm:col-span-1 flex justify-end">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={invLines.length === 1}
+                          onClick={() =>
+                            setInvLines((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-danger" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <Input
+                  label="Notas"
+                  value={invNotes}
+                  onChange={(e) => setInvNotes(e.target.value)}
+                  placeholder="Ej: Pagado por transferencia"
+                />
+
+                <div className="flex justify-end">
+                  <Button type="submit" disabled={invConfirming}>
+                    {invConfirming
+                      ? "Sumando stock..."
+                      : "Confirmar factura y actualizar stock"}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Comprobantes archivados ({archivedInvoices.length})</CardTitle>
+            </CardHeader>
+            {archivedInvoices.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                Todavía no hay facturas digitales vinculadas a compras.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-muted-foreground">
+                      <th className="py-2 pr-3">Fecha</th>
+                      <th className="py-2 px-3">Proveedor</th>
+                      <th className="py-2 px-3">N° Factura</th>
+                      <th className="py-2 px-3">Archivo local</th>
+                      <th className="py-2 px-3 text-right">Total</th>
+                      <th className="py-2 pl-3 text-right">Ver</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {archivedInvoices.map((pu) => (
+                      <tr key={pu.id}>
+                        <td className="py-2 pr-3">{formatDateTime(pu.fecha)}</td>
+                        <td className="py-2 px-3 font-medium">{pu.proveedor_nombre || "—"}</td>
+                        <td className="py-2 px-3 font-mono">{pu.numero_factura || "—"}</td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-muted-foreground truncate max-w-[180px]">
+                          {pu.archivo_comprobante}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono font-bold tabular-nums">
+                          {formatMoney(pu.total, currency)}
+                        </td>
+                        <td className="py-2 pl-3 text-right">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => handleViewArchivedInvoice(pu)}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Ver comprobante
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : null}
+
       {/* TAB 2: PROVEEDORES CRUD */}
       {tab === "proveedores" ? (
         <Card>
@@ -680,6 +1162,34 @@ export default function SuppliersPage({ user, onDataChanged }) {
             <Button type="submit">Guardar proveedor</Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(invPreviewModal)}
+        onClose={() => setInvPreviewModal(null)}
+        title={invPreviewModal?.title || "Comprobante"}
+        className="max-w-3xl"
+      >
+        {invPreviewModal ? (
+          <div className="space-y-3">
+            <p className="font-mono text-[11px] text-muted-foreground">
+              {invPreviewModal.path}
+            </p>
+            {invPreviewModal.dataUrl?.startsWith("data:image/") ? (
+              <img
+                src={invPreviewModal.dataUrl}
+                alt="Factura archivada"
+                className="max-h-[70vh] w-full rounded-xl border border-border object-contain bg-background"
+              />
+            ) : (
+              <iframe
+                src={invPreviewModal.dataUrl}
+                title="PDF archivado"
+                className="h-[70vh] w-full rounded-xl border border-border bg-white"
+              />
+            )}
+          </div>
+        ) : null}
       </Modal>
     </div>
   );

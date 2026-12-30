@@ -23,6 +23,7 @@ import {
 import { AdrevLogo } from "../brand/AdrevLogo";
 import { useThemeAppearance } from "../theme/ThemeAppearanceProvider";
 import { AppearanceStudio } from "../settings/AppearanceStudio";
+import { AiAssistantDrawer } from "../ai/AiAssistantDrawer";
 import { Badge } from "../ui/Primitives";
 import { isTauriRuntime } from "../../lib/external";
 import { cn } from "../../lib/format";
@@ -44,6 +45,7 @@ export function AppShell({
   const { theme, setTheme, appearance, storeInfo, panelOpen, openPanel, closePanel } =
     useThemeAppearance();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
 
   const isAdmin = user?.rol === "CREADOR" || user?.rol === "ADMINISTRADOR";
   const isTauri = isTauriRuntime();
@@ -208,13 +210,25 @@ export function AppShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              {isAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => setAiOpen(true)}
+                  className="glass-pill inline-flex h-10 items-center gap-1.5 px-3.5 text-xs font-semibold text-foreground hover:border-brand-accent/60 transition-colors cursor-pointer"
+                  title="Abrir Asistente Comercial IA"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-brand-accent" />
+                  <span className="hidden sm:inline">Asistente IA</span>
+                </button>
+              ) : null}
+
               <button
                 type="button"
                 onClick={openPanel}
                 className="glass-pill inline-flex h-10 items-center gap-1.5 px-3.5 text-xs font-semibold text-foreground hover:border-brand-accent/50 transition-colors cursor-pointer"
                 title="Personalizar fondo y vidrio"
               >
-                <Sparkles className="h-3.5 w-3.5 text-brand-accent" />
+                <Settings className="h-3.5 w-3.5 text-brand-accent" />
                 <span className="hidden sm:inline">Apariencia</span>
               </button>
 
@@ -352,6 +366,14 @@ export function AppShell({
             <AppearanceStudio mode="compact" />
           </aside>
         </div>
+      ) : null}
+
+      {isAdmin ? (
+        <AiAssistantDrawer
+          open={aiOpen}
+          onClose={() => setAiOpen(false)}
+          storeName={storeInfo.nombre_comercio || "Mi Comercio"}
+        />
       ) : null}
     </div>
   );

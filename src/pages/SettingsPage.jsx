@@ -4,6 +4,7 @@ import {
   Download,
   FileSpreadsheet,
   Save,
+  Sparkles,
   Store,
   Upload,
 } from "lucide-react";
@@ -20,17 +21,38 @@ import {
   exportFullDatabaseExcel,
 } from "../lib/exportImport";
 import { compressImageToDataUrl } from "../lib/colorExtractor";
+import { testGeminiConnection } from "../lib/geminiClient";
 
 export default function SettingsPage({ user, onDataChanged }) {
   const { storeInfo, reloadSettings } = useThemeAppearance();
   const [form, setForm] = useState(storeInfo);
   const [toast, setToast] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
   const importRef = useRef(null);
 
   useEffect(() => {
     setForm(storeInfo);
   }, [storeInfo]);
+
+  async function handleSaveGeminiKey(e) {
+    e.preventDefault();
+    await saveSettings({ gemini_api_key: String(form.gemini_api_key || "").trim() });
+    await reloadSettings();
+    setToast({ type: "success", text: "API Key de Gemini guardada localmente en este equipo." });
+  }
+
+  async function handleTestGemini() {
+    setTestingAi(true);
+    try {
+      await testGeminiConnection(form.gemini_api_key);
+      setToast({ type: "success", text: "Conexión exitosa con Gemini 2.5 Flash." });
+    } catch (err) {
+      setToast({ type: "error", text: err.message || "No se pudo validar la API Key." });
+    } finally {
+      setTestingAi(false);
+    }
+  }
 
   async function handleSaveStore(e) {
     e.preventDefault();
@@ -240,6 +262,49 @@ export default function SettingsPage({ user, onDataChanged }) {
           </p>
         </Card>
       </div>
+
+      <Card className="space-y-4">
+        <CardHeader className="mb-0">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-brand-accent" />
+              Gemini IA (Lectura de Facturas y Asistente Comercial)
+            </CardTitle>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Opcional: cargá tu propia clave de Google AI Studio para leer facturas desde foto y conversar con el asistente cuando tengas internet. Sin clave o sin conexión, el sistema sigue archivando facturas en tu carpeta local y mostrando resúmenes offline.
+            </p>
+          </div>
+          <Badge tone={form.gemini_api_key ? "success" : "neutral"}>
+            {form.gemini_api_key ? "Configurada" : "Offline"}
+          </Badge>
+        </CardHeader>
+        <form onSubmit={handleSaveGeminiKey} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <Input
+              label="API Key de Gemini (guardada solo en SQLite local)"
+              type="password"
+              value={form.gemini_api_key || ""}
+              onChange={(e) => setForm({ ...form, gemini_api_key: e.target.value })}
+              placeholder="AIza..."
+              className="font-mono"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={testingAi || !form.gemini_api_key}
+              onClick={handleTestGemini}
+            >
+              {testingAi ? "Probando..." : "Probar conexión Gemini"}
+            </Button>
+            <Button type="submit">
+              <Save className="h-4 w-4" />
+              Guardar clave
+            </Button>
+          </div>
+        </form>
+      </Card>
 
       <Card className="space-y-4">
         <CardHeader className="mb-0">

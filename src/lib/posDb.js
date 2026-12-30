@@ -158,6 +158,7 @@ function buildSeedPreviewState() {
       logo_base64: "",
       tema: "dark",
       apariencia_json: JSON.stringify(DEFAULT_APPEARANCE),
+      gemini_api_key: "",
     },
   };
 }
@@ -263,6 +264,7 @@ export async function getSettings() {
     logo_base64: "",
     tema: "dark",
     apariencia_json: JSON.stringify(DEFAULT_APPEARANCE),
+    gemini_api_key: "",
   };
   for (const r of rows) {
     out[r.clave] = r.valor;
@@ -1292,7 +1294,15 @@ export async function listPurchases() {
   return rows.map((r) => ({ ...r, items: safeJson(r.items_json, []) }));
 }
 
-export async function registerPurchase({ proveedorId, proveedorNombre, numeroFactura, items, notas, usuario }) {
+export async function registerPurchase({
+  proveedorId,
+  proveedorNombre,
+  numeroFactura,
+  items,
+  notas,
+  archivoComprobante = "",
+  usuario,
+}) {
   const fecha = nowIso();
   const total = Math.round(items.reduce((s, it) => s + Number(it.costo || 0) * Number(it.cantidad || 0), 0) * 100) / 100;
 
@@ -1305,7 +1315,7 @@ export async function registerPurchase({ proveedorId, proveedorNombre, numeroFac
       numero_factura: numeroFactura || "",
       total,
       notas: notas || "",
-      archivo_comprobante: "",
+      archivo_comprobante: archivoComprobante || "",
       items,
       usuario: usuario.username,
       fecha,
@@ -1332,8 +1342,17 @@ export async function registerPurchase({ proveedorId, proveedorNombre, numeroFac
 
   const db = await getDb();
   await db.execute(
-    "INSERT INTO compras (proveedor_id, numero_factura, total, notas, archivo_comprobante, items_json, usuario, fecha) VALUES ($1,$2,$3,$4,'',$5,$6,$7)",
-    [proveedorId ? Number(proveedorId) : null, numeroFactura || "", total, notas || "", JSON.stringify(items), usuario.username, fecha]
+    "INSERT INTO compras (proveedor_id, numero_factura, total, notas, archivo_comprobante, items_json, usuario, fecha) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+    [
+      proveedorId ? Number(proveedorId) : null,
+      numeroFactura || "",
+      total,
+      notas || "",
+      archivoComprobante || "",
+      JSON.stringify(items),
+      usuario.username,
+      fecha,
+    ]
   );
   for (const it of items) {
     if (Number(it.costo) > 0) {

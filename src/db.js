@@ -272,6 +272,7 @@ export async function initDB() {
     ["pie_ticket", "¡Gracias por su compra!"],
     ["tema", "dark"],
     ["apariencia_json", JSON.stringify(DEFAULT_APPEARANCE)],
+    ["gemini_api_key", ""],
   ];
 
   for (const [clave, valor] of defaults) {
